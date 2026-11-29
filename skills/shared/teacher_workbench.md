@@ -43,7 +43,7 @@ inputs:
   - `settings`：provider/model/endpoint、已配置密钥名列表（**只报名字不报值**）、LLM/向量通道来源
   - `jobs`：异步作业运行中数量 + 最近 10 条摘要
   - `traces`：窗口内总调用/成功率/技能分布（次数/平均/P95 耗时）/最近错误（已脱敏）
-  - `knowledgeBases`：各知识库概念数/证据数/体积/更新时间
+  - `knowledgeBases`：各知识库概念数/证据数/体积/更新时间；本体段存在时附 `ontology`（R25c：committed/staging/IC 计数 + 待复核队列与违反明细各前 20 条）
   - `feedback`：已入库反馈总数/未消化数/类型分布
 - `writtenHtml`（format=html 时）：仪表盘文件绝对路径（单文件零依赖，浏览器直接打开）
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalAdapter } from '../adapters/core/local.adapter.js';
@@ -100,5 +100,40 @@ describe('teacher_workbench 教师工作台', () => {
     const r = (await adapter.invokeSkill('teacher_workbench', { inputs: { days: -1 } })) as unknown as WbResult;
     expect(r.data.report.traces.total).toBe(0);
     expect(r.data.report.traces.successRate).toBe(1);
+  });
+
+  it('本体复核视图（R25c）：staging 队列与 IC 违反入报（json+html）', async () => {
+    const kbDir = join(tmp, 'cfg', 'kb', 'kb-demo');
+    mkdirSync(kbDir, { recursive: true });
+    writeFileSync(join(kbDir, 'kb.json'), JSON.stringify({
+      schemaId: 'nangying-starmap/kb', schemaVersion: '1.0', kbId: 'kb-demo', builtAt: '2026-11-29T00:00:00.000Z',
+      concepts: [], evidence: [],
+      links: { conceptToEvidence: {}, evidenceToEvidence: [], itemToConcept: [] },
+      indexes: { inverted: { terms: {} }, adjacency: {}, vector: null },
+      stats: { materials: 0, concepts: 0, evidence: 0, externalRatio: 0, coverageGaps: [] },
+      ontology: {
+        schemaVersion: '1.0', roles: [],
+        concepts: [{ id: 't-1', label: '光合作用', aliases: [], parents: [], status: 'committed', provenance: 'human' }],
+        staging: [{ id: 't-stg-1', label: '光反应', aliases: [], parents: ['t-1'], status: 'staging', provenance: 'heuristic' }],
+        closure: null,
+        icViolations: [{ id: 'ic-1', kind: 'duplicateLabel', subject: 'a|b', detail: '归一化碰撞', justification: [] }],
+        conceptMap: {}, stats: { committed: 1, staging: 1, axioms: 1 },
+      },
+    }));
+    const adapter = new LocalAdapter();
+    const r = (await adapter.invokeSkill('teacher_workbench', { inputs: {} })) as unknown as WbResult;
+    const row = r.data.report.knowledgeBases.find((k) => k.kbId === 'kb-demo')!;
+    expect(row.ontology?.committed).toBe(1);
+    expect(row.ontology?.staging).toBe(1);
+    expect(row.ontology?.icViolations).toBe(1);
+    expect(row.ontology?.stagingQueue[0]).toMatchObject({ id: 't-stg-1', label: '光反应', provenance: 'heuristic', parents: ['t-1'] });
+    expect(row.ontology?.icList[0]).toMatchObject({ kind: 'duplicateLabel', subject: 'a|b', justificationCount: 0 });
+
+    const h = (await adapter.invokeSkill('teacher_workbench', { inputs: { format: 'html' } })) as unknown as WbResult;
+    const html = readFileSync(h.data.writtenHtml!, 'utf8');
+    expect(html).toContain('本体复核队列');
+    expect(html).toContain('光反应');
+    expect(html).toContain('duplicateLabel');
+    expect(html).not.toContain('<script');
   });
 });

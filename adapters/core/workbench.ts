@@ -45,7 +45,21 @@ export interface WorkbenchReport {
     bySkill: Array<{ skill: string; count: number; ok: number; avgMs: number; p95Ms: number }>;
     recentErrors: Array<{ ts: string; skill: string; error: string }>;
   };
-  knowledgeBases: Array<{ kbId: string; concepts: number; evidence: number; updatedAt: string; bytes: number }>;
+  knowledgeBases: Array<{
+    kbId: string;
+    concepts: number;
+    evidence: number;
+    updatedAt: string;
+    bytes: number;
+    /** R25c 本体复核视图：committed/staging/IC 计数 + 待复核队列与违反明细（各截前 20 条） */
+    ontology?: {
+      committed: number;
+      staging: number;
+      icViolations: number;
+      stagingQueue: Array<{ id: string; label: string; provenance: string; parents: string[]; validationError?: string }>;
+      icList: Array<{ id: string; kind: string; subject: string; detail: string; justificationCount: number }>;
+    };
+  }>;
   feedback: { total: number; unconsumed: number; byKind: Record<string, number> };
 }
 
@@ -93,14 +107,42 @@ function scanKnowledgeBases(): WorkbenchReport['knowledgeBases'] {
     try {
       const kb = JSON.parse(readFileSync(file, 'utf8')) as {
         kbId?: string; concepts?: unknown[]; evidence?: unknown[];
+        ontology?: {
+          concepts?: unknown[]; staging?: Array<{ id?: string; label?: string; provenance?: string; parents?: string[]; validationError?: string }>;
+          icViolations?: Array<{ id?: string; kind?: string; subject?: string; detail?: string; justification?: unknown[] }>;
+          stats?: { committed?: number; staging?: number };
+        };
       };
-      out.push({
+      const row: WorkbenchReport['knowledgeBases'][number] = {
         kbId: kb.kbId ?? dir,
         concepts: Array.isArray(kb.concepts) ? kb.concepts.length : 0,
         evidence: Array.isArray(kb.evidence) ? kb.evidence.length : 0,
         updatedAt: statSync(file).mtime.toISOString(),
         bytes: statSync(file).size,
-      });
+      };
+      const onto = kb.ontology;
+      if (onto && (Array.isArray(onto.concepts) || Array.isArray(onto.staging))) {
+        row.ontology = {
+          committed: onto.stats?.committed ?? onto.concepts?.length ?? 0,
+          staging: onto.stats?.staging ?? onto.staging?.length ?? 0,
+          icViolations: onto.icViolations?.length ?? 0,
+          stagingQueue: (onto.staging ?? []).slice(0, 20).map((s) => ({
+            id: String(s.id ?? ''),
+            label: String(s.label ?? ''),
+            provenance: String(s.provenance ?? ''),
+            parents: Array.isArray(s.parents) ? s.parents.map(String) : [],
+            ...(s.validationError ? { validationError: String(s.validationError) } : {}),
+          })),
+          icList: (onto.icViolations ?? []).slice(0, 20).map((v) => ({
+            id: String(v.id ?? ''),
+            kind: String(v.kind ?? ''),
+            subject: String(v.subject ?? ''),
+            detail: String(v.detail ?? ''),
+            justificationCount: Array.isArray(v.justification) ? v.justification.length : 0,
+          })),
+        };
+      }
+      out.push(row);
     } catch {
       out.push({ kbId: dir, concepts: 0, evidence: 0, updatedAt: '', bytes: 0 });
     }
@@ -213,6 +255,17 @@ export function renderWorkbenchHtml(r: WorkbenchReport): string {
   const kbRows = r.knowledgeBases.map((k) => `
     <tr><td>${esc(k.kbId)}</td><td>${k.concepts}</td><td>${k.evidence}</td>
     <td>${(k.bytes / 1024).toFixed(1)} KB</td><td>${esc(k.updatedAt.slice(0, 19).replace('T', ' '))}</td></tr>`).join('');
+  const ontoKbList = r.knowledgeBases.filter((k) => k.ontology);
+  const totalStaging = ontoKbList.reduce((a, k) => a + (k.ontology?.staging ?? 0), 0);
+  const totalIc = ontoKbList.reduce((a, k) => a + (k.ontology?.icViolations ?? 0), 0);
+  const stagingRows = ontoKbList.flatMap((k) => (k.ontology?.stagingQueue ?? []).map((s) => `
+    <tr><td class="mono">${esc(k.kbId)}</td><td>${esc(s.label)}</td><td>${esc(s.provenance)}</td>
+    <td>${esc(s.parents.join('、') || '—')}</td>
+    ${s.validationError ? `<td class="hint">${esc(s.validationError)}</td>` : '<td>—</td>'}
+    <td class="mono">${esc(s.id)}</td></tr>`)).join('');
+  const icRows = ontoKbList.flatMap((k) => (k.ontology?.icList ?? []).map((v) => `
+    <tr><td class="mono">${esc(k.kbId)}</td><td>${esc(v.kind)}</td><td class="mono">${esc(v.subject)}</td>
+    <td>${esc(v.detail)}</td><td>${v.justificationCount}</td></tr>`)).join('');
   const errList = r.traces.recentErrors.map((e) => `
     <li><span class="mono">${esc(e.ts.slice(0, 19).replace('T', ' '))}</span> <b>${esc(e.skill)}</b>：${esc(e.error)}</li>`).join('');
   const kindList = Object.entries(r.feedback.byKind).map(([k, v]) => `${esc(k)} × ${v}`).join('、') || '暂无';
@@ -271,6 +324,19 @@ export function renderWorkbenchHtml(r: WorkbenchReport): string {
 <section><h2>教学知识库（${r.knowledgeBases.length}）</h2>
   <table><thead><tr><th>KB</th><th>概念数</th><th>证据数</th><th>体积</th><th>更新时间</th></tr></thead>
   <tbody>${kbRows || '<tr><td colspan="5" class="muted">尚未构建知识库（build_teaching_knowledge_base）</td></tr>'}</tbody></table>
+</section>
+<section><h2>本体复核队列（R25c）</h2>
+  <div class="grid">
+    <div class="card"><div class="card-title">待复核 staging</div><div class="stat">${totalStaging}</div><div class="muted">图谱种子/LLM 提议，人工确认才进 TBox 公理</div></div>
+    <div class="card"><div class="card-title">IC 违反</div><div class="stat">${totalIc}</div><div class="muted">不相交冲突/环/悬空引用等，附最小公理集</div></div>
+  </div>
+  <h2 style="margin-top:16px">待复核提案</h2>
+  <table><thead><tr><th>KB</th><th>概念</th><th>来源</th><th>提议上位</th><th>预校验</th><th>staging id</th></tr></thead>
+  <tbody>${stagingRows || '<tr><td colspan="6" class="muted">无待复核提案</td></tr>'}</tbody></table>
+  <h2 style="margin-top:16px">IC 违反明细</h2>
+  <table><thead><tr><th>KB</th><th>类型</th><th>主体</th><th>说明</th><th>公理数</th></tr></thead>
+  <tbody>${icRows || '<tr><td colspan="5" class="muted">无违反</td></tr>'}</tbody></table>
+  <p class="muted">复核动作：经 build_teaching_knowledge_base 的 tbox.confirmStaging / tbox.rejectStaging 处理（staging id 上表可复制）</p>
 </section>
 <section><h2>反馈闭环</h2>
   <div class="grid">

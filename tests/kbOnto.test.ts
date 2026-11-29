@@ -195,7 +195,7 @@ describe('IC + justification：不一致定位（不全局爆炸）', () => {
 });
 
 describe('tboxStaging：propose→suggest→confirm/reject', () => {
-  const base = () => ({
+  const base = (): import('../core/kb/kbTypes.js').KbOntology => ({
     schemaVersion: '1.0',
     roles: ROLES,
     concepts: [tcon('t-photo', '光合作用')],
@@ -209,14 +209,14 @@ describe('tboxStaging：propose→suggest→confirm/reject', () => {
   it('propose：入队成功 + 重复 propose 幂等（同 id 同队列）', () => {
     let onto = base();
     const r1 = proposeStaging(onto, { label: '光反应', parents: ['t-photo'], provenance: 'llm' });
-    expect(r1.ok).toBe(true);
-    onto = (r1 as { ontology: typeof onto }).ontology;
+    if (!r1.ok) throw new Error(r1.error);
+    onto = r1.ontology;
     expect(onto.staging).toHaveLength(1);
     expect(onto.staging[0].provenance).toBe('llm');
     const r2 = proposeStaging(onto, { label: '光反应', parents: ['t-photo'] });
-    expect(r2.ok).toBe(true);
-    expect((r2 as { ontology: typeof onto }).ontology.staging).toHaveLength(1);
-    expect((r2 as { entry: { id: string } }).entry.id).toBe(onto.staging[0].id);
+    if (!r2.ok) throw new Error(r2.error);
+    expect(r2.ontology.staging).toHaveLength(1);
+    expect(r2.entry.id).toBe(onto.staging[0].id);
   });
 
   it('propose 拒绝：与 committed 标签碰撞 / 未知上位', () => {
@@ -233,39 +233,40 @@ describe('tboxStaging：propose→suggest→confirm/reject', () => {
       concepts: [...base().concepts, tcon('t-anim', '动物'), tcon('t-plant', '植物', { disjointWith: ['t-anim'] })],
     };
     const ok1 = proposeStaging(onto, { label: '光反应', parents: ['t-photo'] });
-    onto = (ok1 as { ontology: typeof onto }).ontology;
+    if (!ok1.ok) throw new Error(ok1.error);
+    onto = ok1.ontology;
     const sid = onto.staging[0].id;
     const sg = suggestStaging(onto, sid);
-    expect(sg.ok).toBe(true);
-    if (sg.ok) {
-      expect(sg.suggestions.ancestors).toContain('t-photo');
-      expect(sg.suggestions.predictedParents).toContain('t-photo');
-      expect(sg.suggestions.conflicts).toEqual([]);
-    }
+    if (!sg.ok) throw new Error(sg.error);
+    expect(sg.suggestions.ancestors).toContain('t-photo');
+    expect(sg.suggestions.predictedParents).toContain('t-photo');
+    expect(sg.suggestions.conflicts).toEqual([]);
     expect(onto.concepts.find((c) => c.id === sid)).toBeUndefined(); // 沙箱非公理
     // 冲突提案：同时归类到不相交分支
     const ok2 = proposeStaging(onto, { label: '怪物', parents: ['t-anim', 't-plant'] });
-    onto = (ok2 as { ontology: typeof onto }).ontology;
+    if (!ok2.ok) throw new Error(ok2.error);
+    onto = ok2.ontology;
     const sid2 = onto.staging[onto.staging.length - 1].id;
     const sg2 = suggestStaging(onto, sid2);
-    expect(sg2.ok && sg2.suggestions.conflicts.length).toBeGreaterThan(0);
+    if (!sg2.ok) throw new Error(sg2.error);
+    expect(sg2.suggestions.conflicts.length).toBeGreaterThan(0);
   });
 
   it('confirm 转正（重算闭包）/ reject 移出', () => {
     let onto = base();
     const r = proposeStaging(onto, { label: '光反应', parents: ['t-photo'] });
-    onto = (r as { ontology: typeof onto }).ontology;
+    if (!r.ok) throw new Error(r.error);
+    onto = r.ontology;
     const sid = onto.staging[0].id;
     const c = confirmStaging(onto, sid, { committedAt: '2026-11-29T00:00:00.000Z' });
-    expect(c.ok).toBe(true);
-    if (c.ok) {
-      expect(c.ontology.staging).toHaveLength(0);
-      expect(c.ontology.concepts.find((x) => x.id === sid)?.status).toBe('committed');
-      expect(c.ontology.concepts.find((x) => x.id === sid)?.provenance).toBe('human');
-      expect(c.ontology.closure?.ancestors[sid]).toContain('t-photo');
-    }
+    if (!c.ok) throw new Error(c.error);
+    expect(c.ontology.staging).toHaveLength(0);
+    expect(c.ontology.concepts.find((x) => x.id === sid)?.status).toBe('committed');
+    expect(c.ontology.concepts.find((x) => x.id === sid)?.provenance).toBe('human');
+    expect(c.ontology.closure?.ancestors[sid]).toContain('t-photo');
     const d = rejectStaging(onto, sid);
-    expect(d.ok && (d as { ontology: typeof onto }).ontology.staging).toHaveLength(0);
+    if (!d.ok) throw new Error(d.error);
+    expect(d.ontology.staging).toHaveLength(0);
   });
 });
 

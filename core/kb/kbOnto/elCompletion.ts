@@ -54,6 +54,7 @@ export function completeTbox(axioms: RawTboxAxioms): ElCompletionOutput {
   const S = new Map<string, Set<string>>();
   const X = new Map<string, Set<string>>(); // key `${role}|${filler}`（subject → 事实集）
   const fillerIndex = new Map<string, Array<[string, string]>>(); // filler → [(subject, role)]（CR5 反查前驱段）
+  const revS = new Map<string, Set<string>>(); // subsumer → {subject}（CR1 反向：免全表扫描）
   const parents = new Map<string, Derivation>();
   const queue: string[] = [];
 
@@ -72,6 +73,9 @@ export function completeTbox(axioms: RawTboxAxioms): ElCompletionOutput {
     const s = sOf(a);
     if (s.has(b)) return false;
     s.add(b);
+    let rev = revS.get(b);
+    if (!rev) revS.set(b, (rev = new Set()));
+    rev.add(a);
     const k = sKey(a, b);
     parents.set(k, deriv);
     queue.push(k);
@@ -165,9 +169,9 @@ export function completeTbox(axioms: RawTboxAxioms): ElCompletionOutput {
       const [a, b] = parseSKey(key);
       // CR1 正向：S:A|B（新）× S:B|C（旧）
       for (const c of sOf(b)) addS(a, c, { rule: 'CR1', premises: [key, sKey(b, c)] });
-      // CR1 反向：S:X|A（旧）× S:A|B（新）
-      for (const [x, subs] of S) {
-        if (x !== a && subs.has(a)) addS(x, b, { rule: 'CR1', premises: [sKey(x, a), key] });
+      // CR1 反向：S:X|A（旧）× S:A|B（新）——revS 索引免全表扫描
+      for (const x of revS.get(a) ?? []) {
+        addS(x, b, { rule: 'CR1', premises: [sKey(x, a), key] });
       }
       if (b !== BOTTOM) checkCr2(a, b);
       // CR3 反向：X:Q|r|A（旧，filler=A）× S:A|B（新）→ X:Q|r|B

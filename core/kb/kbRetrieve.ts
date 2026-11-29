@@ -38,17 +38,17 @@ export function kbRetrieve(kb: TeachingKnowledgeBase, query: string, opts: KbRet
   const conceptById = new Map(kb.concepts.map((c) => [c.id, c]));
   const onto = kb.ontology;
 
-  // ① Recall：倒排（必在，R25c 别名扩展）∪ 向量（可选）
-  // 本体别名扩展：查询命中 committed 概念（或其别名）时，以其全部标签/别名扩展倒排词面
+  // ① R25c 本体匹配（双向，与 reason FIND 同口径）：query 含标签 或 标签含 query（短查询命中章根类长标签）
   const queryNorm = normalizeLabel(query);
   const matchedTboxIds = new Set<string>();
   if (onto && onto.concepts.length > 0) {
     for (const t of onto.concepts) {
       if (t.status !== 'committed') continue;
       const labels = [t.label, ...t.aliases].map(normalizeLabel).filter((l) => l.length >= 2);
-      if (labels.some((l) => queryNorm.includes(l))) matchedTboxIds.add(t.id);
+      if (labels.some((l) => queryNorm.includes(l) || (queryNorm.length >= 2 && l.includes(queryNorm)))) matchedTboxIds.add(t.id);
     }
   }
+  // 别名扩展：命中概念的标签/别名并入倒排词面（查别名命中规范词证据）
   const aliasTerms = matchedTboxIds.size > 0
     ? onto!.concepts.filter((t) => matchedTboxIds.has(t.id)).flatMap((t) => [t.label, ...t.aliases])
         .filter((v, i, a) => a.indexOf(v) === i && !queryNorm.includes(normalizeLabel(v)))

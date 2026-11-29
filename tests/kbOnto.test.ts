@@ -440,8 +440,7 @@ describe('retrieve/reason 消费（实测痛点回归）', () => {
     expect(off.items).toHaveLength(0);
   });
 
-  it('FIND 双向粒度对齐：labelContains"生态学"命中 kb 概念"生态"（实测 reason 0 命中根因）', () => {
-    const ecoId = `tcon-stg-${stableHash('生态|生态学')}`;
+  it('FIND 双向粒度对齐：labelContains"生态学"命中 kb 概念"生态"（实测 reason 0 命中根因）', () => {    const ecoId = `tcon-stg-${stableHash('生态|生态学')}`;
     const kb = buildTeachingKnowledgeBase({
       materials: [{ materialId: 'm1', parse: photoParse() }],
       graph: photoGraph(),
@@ -452,6 +451,19 @@ describe('retrieve/reason 消费（实测痛点回归）', () => {
     const r = executeLogicalForm(kb, { op: 'FIND', args: { entity: 'concept', where: { labelContains: '生态学' } } });
     expect(r.value.type).toBe('concepts');
     if (r.value.type === 'concepts') expect(r.value.ids).toContain('con-eco');
+  });
+
+  it('retrieve 短查询双向匹配：查"第1章"命中长标签 TBox 概念，扩展词面带出成员证据', () => {
+    // 生产实测抓出的缺陷：原单向匹配（query 含标签）使短查询永远匹配不上章根类长标签
+    const kb = buildTeachingKnowledgeBase({
+      materials: [{ materialId: 'm1', parse: photoParse() }],
+      graph: photoGraph(),
+      tbox: { concepts: [{ label: '第1章 光合作用' }], closureComputedAt: '2026-11-29T00:00:00.000Z' },
+      options: { builtAt: '2026-11-29T00:00:00.000Z' },
+    }).data!;
+    const pack = kbRetrieve(kb, '第1章');
+    // 扩展词面含"光合作用"→ 证据 p0 被带出（p0 文本不含"第1章"）
+    expect(pack.items.some((i) => i.evidenceId === 'ev-m1-p0')).toBe(true);
   });
 
   it('explainFact：CR1 链回溯 INIT 公理（审计用）', () => {

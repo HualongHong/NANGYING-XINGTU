@@ -4,20 +4,27 @@
 
 ## [Unreleased]
 
-1.11 本体迭代（进行中）：EL-TBox 本体推理层（R25c，SPEC §4.8）。测试 732 → 759。
+（暂无）
+
+## [1.11.0] - 2026-11-29
+
+1.11 本体迭代：EL-TBox 本体推理层（R25c，SPEC §4.8 评审修订三）+ 金标准生产验证 + 教师复核视图。测试 732 → 767。
 
 ### Added
 
-- **EL-TBox 本体推理层（`core/kb/kbOnto/`，SPEC 评审修订三）**：KB artifact 新增 `ontology` 段（规范概念/别名/is-a/角色链/闭包/IC/staging 队列）。五件套——`elNormalizer`（公理规范化 NF1–NF4 + 角色链，确定性 axiom id）、`elCompletion`（ELK 风格饱和 CR1–CR5：is-a 传递/不相交冲突⊥/角色填充/角色链；fixpoint 与处理序无关，同公理集同闭包）、`icValidator`（CW 完整性约束：不相交冲突/taxonomy 环/角色环/悬空引用/重复标签，违反即报）、`justificationExtractor`（最小冲突公理集回溯，进复核队列，不全局爆炸）、`tboxStaging`（propose→suggest 沙箱→confirm/reject 工作流，staging 永不进公理）。
+- **EL-TBox 本体推理层（`core/kb/kbOnto/`，SPEC 评审修订三）**：KB artifact 新增 `ontology` 段（规范概念/别名/is-a/角色链/闭包/IC/staging 队列）。五件套——`elNormalizer`（公理规范化 NF1–NF4 + 角色链，确定性 axiom id）、`elCompletion`（ELK 风格饱和 CR1–CR5：is-a 传递/不相交冲突⊥/角色填充/角色链；fixpoint 与处理序无关，同公理集同闭包；CR1 反向 revS 索引 O(1)）、`icValidator`（CW 完整性约束：不相交冲突/taxonomy 环/角色环/悬空引用/重复标签，违反即报）、`justificationExtractor`（最小冲突公理集回溯，进复核队列，不全局爆炸）、`tboxStaging`（propose→suggest 沙箱→confirm/reject 工作流，staging 永不进公理）。
 - **TBox/ABox 分层铁律**：推理机只对人工复核后的 committed TBox 工作；LLM/图谱种子先进 staging（`seedFromGraph` 确定性高频提议，heuristic provenance），人工确认才转正。
-- **闭包消费**：`kbRetrieve` 别名扩展（查别名命中规范词证据）+ `isAExpand`（上位查询带出下位概念证据，默认开）；`kbReason` FIND `labelContains` 本体别名双向粒度对齐（修复实测"生态学匹配不到生态"reason 0 命中根因）；planner 提示词注入规范概念样例。
-- **增量纪律**：闭包按 `axiomHash` 承袭（公理未变不重演）；超 `maxClosureFacts` 护栏本体层空转降级（建库检索不受影响）；ontology 段缺省不出现（向后兼容）。
+- **闭包消费**：`kbRetrieve` 别名扩展 + TBox 双向匹配（与 reason FIND 同口径——生产实测抓出短查询永远匹配不上长标签的缺陷，已修）+ `isAExpand`（上位查询带出下位概念证据，默认开）；`kbReason` FIND `labelContains` 本体别名双向粒度对齐（修复实测"生态学匹配不到生态"reason 0 命中根因）；planner 提示词注入规范概念样例。
+- **增量与降级纪律**：闭包按 `axiomHash` 承袭（公理未变不重演）；超 `maxClosureFacts` 护栏本体层空转降级（建库检索不受影响）；ontology 段缺省不出现（向后兼容）。
+- **金标准进 CI（tests/kbOntoGolden.test.ts）**：30 处故障注入（taxonomy 环/不相交冲突/角色环各 10）逐点断言 100% 检出（门槛 ≥90%）；1,960 概念 6 叉树分类 <10s（实测 180ms）；600 概念乱序确定性复验。
+- **教师工作台本体复核视图**：报告 `knowledgeBases` 行附 `ontology` 段（committed/staging/IC 计数 + 待复核队列与违反明细各前 20 条）；HTML 仪表盘新区块（staging 计数卡、提案表、IC 违反明细表、复核动作指引）。
+- 生产级验证（生态学全书 156 概念 KB）：157 类章节树分类 **3ms**、故障注入 **30/30**、justification **40/40** 完备；验证报告 `dev-docs/scratch/eco-full/R25c-验证.md`（is-a 扩展在教科书场景的边际贡献边界已诚实记录）。
 
 ### Changed
 
 - `build_teaching_knowledge_base` 新增 `tbox` 可选入参（roles/concepts/proposals/confirmStaging/rejectStaging/seedFromGraph）；复核队列增 `tbox` 类（staging 提案待审）。契约计数不变（41 技能）。
 
-1.10 加固迭代（进行中）：安全性 / 执行效率 / 可视化 + 教师工作台 + 多操作系统（Win/macOS/Linux/UOS）。测试 694 → 723。
+1.10 加固迭代（同版本并入）：安全性 / 执行效率 / 可视化 + 教师工作台 + 多操作系统（Win/macOS/Linux/UOS）。测试 694 → 723。
 
 ### Added
 
@@ -38,6 +45,7 @@
 ### Fixed
 
 - **契约顶层 `kbId` 静默失效**（生态学实测抓出）：`buildTeachingKnowledgeBase` 只读 `options.kbId`，契约声明的顶层 `kbId` 入参被忽略、恒按材料哈希派生，导致 build 落盘 kbId 与 query 查找 kbId 不一致；已修（顶层生效，`options.kbId` 优先），回归测试 3 断言。
+- **retrieve TBox 匹配单向缺陷**（生产实测抓出）：短查询（章根"第1章"）永远匹配不上长标签；已改与 reason FIND 同口径的双向匹配 + 回归测试。
 - **Windows 契约解析 CRLF 失配**：JS 正则中 `\r` 是行终止符，Windows autocrlf 检出下「输入声明」段整段失配；`parseDeclaration` 入口归一行尾，`.env.example` 检查同步 `split(/\r?\n/)`（原写法 CRLF 下静默失效）。
 
 ## [1.9.0] - 2026-11-27

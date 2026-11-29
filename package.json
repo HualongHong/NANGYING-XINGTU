@@ -1,12 +1,12 @@
 {
   "name": "nangying-starmap",
-  "version": "1.9.0",
+  "version": "1.11.0",
   "description": "知识图谱驱动的慕课智造与准备插件",
   "type": "module",
   "private": true,
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=20"
   },
   "scripts": {
     "validate": "node scripts/validate.mjs",
@@ -29,8 +29,5 @@
     "sciverse": "^1.0.1",
     "sharp": "^0.34.2",
     "tesseract.js": "^7.0.0"
-  },
-  "engines": {
-    "node": ">=20"
   }
 }

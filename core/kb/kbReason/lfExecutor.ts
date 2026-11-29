@@ -2,6 +2,7 @@
  * LF 确定性执行器（SPEC §4.6）：同一逻辑式 + 同一 KB → 同一结果（纯函数零 LLM）。
  * 输出答案 + 执行轨迹（每步算子、输入/输出规模、样例 id，可审计）；步数硬上限防失控。
  */
+import { normalizeLabel } from '../../graph/diffKnowledgeGraphs.js';
 import { KB_LIMITS } from '../kbSchema.js';
 import { neighborsOf } from '../kbIndex.js';
 import type { TeachingKnowledgeBase } from '../kbTypes.js';
@@ -61,8 +62,21 @@ export function executeLogicalForm(kb: TeachingKnowledgeBase, plan: LfNode): LfE
       case 'FIND': {
         if (a.entity === 'concept') {
           const where = (a.where ?? {}) as { labelContains?: string; origin?: string };
+          // R25c 本体别名双向：term⊇tbox 标签 或 tbox 标签/别名⊇term 均命中（粒度对齐，§4.8）
+          const tboxHitIds = new Set<string>();
+          if (kb.ontology && where.labelContains) {
+            const termNorm = normalizeLabel(where.labelContains);
+            if (termNorm) {
+              for (const t of kb.ontology.concepts) {
+                if (t.status !== 'committed') continue;
+                const labels = [t.label, ...t.aliases].map(normalizeLabel).filter((l) => l.length >= 2);
+                if (!labels.some((l) => l.includes(termNorm) || termNorm.includes(l))) continue;
+                for (const id of kb.ontology.conceptMap[t.id] ?? []) tboxHitIds.add(id);
+              }
+            }
+          }
           const ids = kb.concepts
-            .filter((c) => (where.labelContains ? c.label.includes(where.labelContains) || c.aliases.some((x) => x.includes(where.labelContains!)) : true))
+            .filter((c) => (where.labelContains ? c.label.includes(where.labelContains) || c.aliases.some((x) => x.includes(where.labelContains!)) || tboxHitIds.has(c.id) : true))
             .filter((c) => (where.origin ? c.origin === where.origin : true))
             .map((c) => c.id);
           value = { type: 'concepts', ids: sortedUnique(ids) };

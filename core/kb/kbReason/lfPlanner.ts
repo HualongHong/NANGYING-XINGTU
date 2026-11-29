@@ -21,12 +21,16 @@ export interface LfPlanResult {
 export function buildPlannerPrompt(kb: TeachingKnowledgeBase, question: string): string {
   const manual = [...LF_OPERATORS.values()].map((op) => `- ${op.manual}`).join('\n');
   const sampleConcepts = kb.concepts.slice(0, 12).map((c) => `${c.id}=${c.label}`).join('、');
+  const tboxSample = kb.ontology
+    ? kb.ontology.concepts.slice(0, 10).map((c) => `${c.label}${c.aliases.length > 0 ? `（别名：${c.aliases.join('/')}）` : ''}`).join('、')
+    : '';
   return [
     '你是教学知识库的逻辑式规划器。把用户问题翻译成一个嵌套逻辑式（JSON：{ "op": 算子, "args": {...} }），只输出 JSON 本身，不要解释。',
     '可用算子（白名单，除此之外一律不得使用）：',
     manual,
     '规则：实体集在算子间流动；TRAVERSE 的 from、RETRIEVE 的 conceptIds、FILTER/SORT/COUNT 的 of 可以是嵌套逻辑式或 id 数组；嵌套不超过 3 层，算子总数不超过 8。',
     `知识库概况：概念 ${kb.stats.concepts} 个、证据 ${kb.stats.evidence} 条；示例概念：${sampleConcepts}。`,
+    ...(tboxSample ? [`本体规范概念（FIND labelContains 用此粒度与别名）：${tboxSample}`] : []),
     '示例：问"光反应的先修概念有哪些" → {"op":"TRAVERSE","args":{"from":{"op":"FIND","args":{"entity":"concept","where":{"labelContains":"光反应"}}},"edge":"prerequisite","direction":"in","depth":2}}',
     '示例：问"哪些概念还没有证据" → {"op":"GAP","args":{}}',
     `用户问题：${question}`,

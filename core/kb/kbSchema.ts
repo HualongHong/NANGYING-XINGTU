@@ -61,6 +61,27 @@ export const KB_LIMITS = {
   maxEvidenceLinksPerNode: 8,
 } as const;
 
+/** TBox 本体层护栏（R25c，§4.8） */
+export const ONTOLOGY_SCHEMA_VERSION = '1.0';
+export const TBOX_LIMITS = {
+  /** 单 KB committed 概念上限（规模门：超 5k 触发 §4.7 演进重估） */
+  maxConcepts: 5000,
+  /** 构建期 completion 事实总量护栏（防病态公理集） */
+  maxClosureFacts: 250000,
+  /** staging 队列长度上限 */
+  maxStaging: 500,
+  /** 角色链长度上限（1=角色层级，2=传递/常见链，3=三段复合） */
+  maxChainLength: 3,
+} as const;
+
+/** 默认角色（schema-first 数据声明；宿主可扩展，同名去重） */
+export const DEFAULT_TBOX_ROLES: ReadonlyArray<{ name: string; transitive?: boolean; chain?: { sub: string[]; super: string } }> = [
+  { name: 'prerequisite-of', transitive: true },
+  { name: 'part-of', transitive: true, chain: { sub: ['part-of', 'located-in'], super: 'located-in' } },
+  { name: 'related-to' },
+  { name: 'located-in' },
+];
+
 export const KB_SCHEMA = {
   id: KB_SCHEMA_ID,
   version: KB_SCHEMA_VERSION,
@@ -72,6 +93,11 @@ export const KB_SCHEMA = {
   predicates: KB_PREDICATES,
   entityFields: KB_ENTITY_FIELDS,
   limits: KB_LIMITS,
+  ontology: {
+    schemaVersion: ONTOLOGY_SCHEMA_VERSION,
+    defaultRoles: DEFAULT_TBOX_ROLES,
+    limits: TBOX_LIMITS,
+  },
 } as const;
 
 export type KbSchema = typeof KB_SCHEMA;

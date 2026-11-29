@@ -14,6 +14,8 @@ export interface KbRetrieveOptions {
   budgetTokens?: number;
   /** 图谱扩展开关（默认 true） */
   expand?: boolean;
+  /** is-a 下位扩展（R25c：命中 TBox 概念时其下位概念的证据一并带出；默认 true） */
+  isAExpand?: boolean;
   /** 向量得分（R24 embedder 注入后由调用方预算；缺席=纯倒排） */
   vectorScores?: Map<string, number>;
 }
@@ -30,17 +32,33 @@ export function kbRetrieve(kb: TeachingKnowledgeBase, query: string, opts: KbRet
   const topK = opts.topK ?? KB_LIMITS.defaultTopK;
   const budget = opts.budgetTokens ?? KB_LIMITS.defaultBudgetTokens;
   const expand = opts.expand !== false;
+  const isAExpand = opts.isAExpand !== false;
 
   const evById = new Map(kb.evidence.map((e) => [e.id, e]));
   const conceptById = new Map(kb.concepts.map((c) => [c.id, c]));
+  const onto = kb.ontology;
 
-  // ① Recall：倒排（必在）∪ 向量（可选）
-  const invScores = queryInvertedIndex(kb.indexes.inverted, query);
+  // ① Recall：倒排（必在，R25c 别名扩展）∪ 向量（可选）
+  // 本体别名扩展：查询命中 committed 概念（或其别名）时，以其全部标签/别名扩展倒排词面
+  const queryNorm = normalizeLabel(query);
+  const matchedTboxIds = new Set<string>();
+  if (onto && onto.concepts.length > 0) {
+    for (const t of onto.concepts) {
+      if (t.status !== 'committed') continue;
+      const labels = [t.label, ...t.aliases].map(normalizeLabel).filter((l) => l.length >= 2);
+      if (labels.some((l) => queryNorm.includes(l))) matchedTboxIds.add(t.id);
+    }
+  }
+  const aliasTerms = matchedTboxIds.size > 0
+    ? onto!.concepts.filter((t) => matchedTboxIds.has(t.id)).flatMap((t) => [t.label, ...t.aliases])
+        .filter((v, i, a) => a.indexOf(v) === i && !queryNorm.includes(normalizeLabel(v)))
+    : [];
+  const expandedQuery = aliasTerms.length > 0 ? `${query} ${aliasTerms.join(' ')}` : query;
+  const invScores = queryInvertedIndex(kb.indexes.inverted, expandedQuery);
   const vecScores = opts.vectorScores ?? new Map<string, number>();
   const directIds = new Set([...invScores.keys(), ...vecScores.keys()]);
 
-  // 查询直接命中的概念：直中证据的概念 ∪ 标签出现在 query 中的概念
-  const queryNorm = normalizeLabel(query);
+  // 查询直接命中的概念：直中证据的概念 ∪ 标签出现在 query 中的概念 ∪ 本体别名映射概念
   const matchedConceptIds = new Set<string>();
   for (const evId of directIds) {
     for (const cId of evById.get(evId)?.conceptIds ?? []) matchedConceptIds.add(cId);
@@ -49,6 +67,11 @@ export function kbRetrieve(kb: TeachingKnowledgeBase, query: string, opts: KbRet
     const labels = [c.label, ...c.aliases].map(normalizeLabel).filter((l) => l.length >= 2);
     if (labels.some((l) => queryNorm.includes(l))) matchedConceptIds.add(c.id);
   }
+  if (onto) {
+    for (const tid of matchedTboxIds) {
+      for (const kbId of onto.conceptMap[tid] ?? []) matchedConceptIds.add(kbId);
+    }
+  }
 
   // ② GraphExpand：命中概念一阶邻域的概念，其证据以 via:'graph' 带出
   const graphConceptIds = new Set<string>();
@@ -56,6 +79,17 @@ export function kbRetrieve(kb: TeachingKnowledgeBase, query: string, opts: KbRet
     for (const cId of matchedConceptIds) {
       for (const nb of neighborsOf(kb.indexes.adjacency, cId)) {
         if (!matchedConceptIds.has(nb.to)) graphConceptIds.add(nb.to);
+      }
+    }
+    // R25c is-a 下位扩展：命中 TBox 概念的下位概念（闭包），其 kb 概念证据以 via:'graph' 带出
+    if (isAExpand && onto?.closure) {
+      for (const tid of matchedTboxIds) {
+        for (const [childId, ups] of Object.entries(onto.closure.ancestors)) {
+          if (!ups.includes(tid) || matchedTboxIds.has(childId)) continue;
+          for (const kbId of onto.conceptMap[childId] ?? []) {
+            if (!matchedConceptIds.has(kbId)) graphConceptIds.add(kbId);
+          }
+        }
       }
     }
   }

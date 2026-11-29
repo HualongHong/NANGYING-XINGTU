@@ -1,13 +1,14 @@
 /**
- * 教学知识库构建（build_teaching_knowledge_base）——KAG-1 R23。
+ * 教学知识库构建（build_teaching_knowledge_base）——KAG-1 R23 + R25c 本体层。
  *
  * 输入：materials（parse 输出数组，可带 citation meta）+ graph（extract/fuse 输出）
- *      + 可选 assessments/qaPairs（wordfamily 回挂关联）。
+ *      + 可选 assessments/qaPairs（wordfamily 回挂关联）+ 可选 tbox（R25c 本体层）。
  * 输出：KB artifact（schema nangying-starmap/kb@1）+ stats + 降级说明。
  * 纯 TS 零 IO；持久化归适配层执行器（.nangying-starmap/kb/<kbId>/kb.json）。
  *
  * 红线：概念 origin 本层恒为 corpus（external/inferred 经 R25 采集回路进入）；
- * citation 缺失字段如实缺省（未提供不补造）；挂接全部确定性可复算。
+ * citation 缺失字段如实缺省（未提供不补造）；挂接全部确定性可复算；
+ * TBox staging 永不进闭包公理（§4.8 铁律），本体层整体可空转降级。
  */
 import type { SkillResult } from '../types.js';
 import type { CourseKnowledgeGraph } from '../graph/extractKnowledgeGraph.js';
@@ -15,15 +16,21 @@ import { normalizeLabel } from '../graph/diffKnowledgeGraphs.js';
 import type { ParseCourseMaterialOutput } from '../nlp/parseCourseMaterial.js';
 import {
   CONCEPT_ORIGINS,
+  DEFAULT_TBOX_ROLES,
   EVIDENCE_ORIGINS,
   KB_ENTITY_FIELDS,
   KB_SCHEMA_ID,
   KB_SCHEMA_VERSION,
+  ONTOLOGY_SCHEMA_VERSION,
+  TBOX_LIMITS,
   type EvidenceOrigin,
 } from './kbSchema.js';
 import { buildAdjacency, buildInvertedIndex } from './kbIndex.js';
 import { buildLinks, type KbLinkableItem } from './kbLinks.js';
-import type { KbCitation, KbConcept, KbEvidence, TeachingKnowledgeBase } from './kbTypes.js';
+import { axiomHashOf, normalizeTbox } from './kbOnto/elNormalizer.js';
+import { runTboxPipeline } from './kbOnto/icValidator.js';
+import { confirmStaging, mergeRoles, proposeStaging, rejectStaging, type TboxProposalInput } from './kbOnto/tboxStaging.js';
+import type { KbCitation, KbConcept, KbEvidence, KbOntology, TeachingKnowledgeBase } from './kbTypes.js';
 
 export const BUILD_TEACHING_KNOWLEDGE_BASE_ID = 'build_teaching_knowledge_base';
 
@@ -34,9 +41,9 @@ export interface KbAcquisitionPlanItem {
   searchTerms: string[];
 }
 
-/** 复核队列项（inferred 概念 / mustReview 挂接，人工确认前六环节显式标注） */
+/** 复核队列项（inferred 概念 / mustReview 挂接 / TBox staging 提案，人工确认前六环节显式标注） */
 export interface KbReviewQueueItem {
-  kind: 'concept' | 'link';
+  kind: 'concept' | 'link' | 'tbox';
   id: string;
   label: string;
 }
@@ -81,6 +88,24 @@ export interface KbLlmLinkProposal {
   conceptId: string;
 }
 
+/** R25c TBox 本体层输入（§4.8；全部可选，缺省=本体层空转/承袭 base） */
+export interface KbTboxBuildInput {
+  /** 角色声明（与默认角色合并去重：prerequisite-of/part-of/located-in/related-to） */
+  roles?: import('./kbTypes.js').TboxRole[];
+  /** 直接供给的 committed 概念（视作人工确认 provenance=human；同样走预校验） */
+  concepts?: TboxProposalInput[];
+  /** 提议（LLM/外部）→ staging 队列，待复核 */
+  proposals?: TboxProposalInput[];
+  /** 转正 staging id（人工确认） */
+  confirmStaging?: string[];
+  /** 拒绝 staging id */
+  rejectStaging?: string[];
+  /** 确定性种子：图谱高频概念标签 → staging（heuristic provenance）；true=前 50，number=自定义条数 */
+  seedFromGraph?: boolean | number;
+  /** 固定闭包计算时间戳（测试确定性用；缺省取当前时间） */
+  closureComputedAt?: string;
+}
+
 export interface BuildTeachingKnowledgeBaseInput {
   /** 材料数组；merge 模式（带 base）可为空数组 */
   materials: KbMaterialInput[];
@@ -95,6 +120,8 @@ export interface BuildTeachingKnowledgeBaseInput {
   llmLinkProposals?: KbLlmLinkProposal[];
   /** R25：人工复核确认——true 全部转 human；数组则仅指定 itemId */
   confirmReview?: boolean | string[];
+  /** R25c：TBox 本体层（§4.8） */
+  tbox?: KbTboxBuildInput;
   /** 知识库标识（契约顶层入参；缺省按材料内容哈希派生。options.kbId 优先于此） */
   kbId?: string;
   options?: {
@@ -155,6 +182,37 @@ export function validateTeachingKnowledgeBase(kb: TeachingKnowledgeBase): string
   for (const l of kb.links.itemToConcept) {
     if (!conceptIds.has(l.conceptId)) violations.push(`itemToConcept 引用不存在的概念：${l.conceptId}`);
   }
+  // R25c ontology 段引用完整性
+  if (kb.ontology) {
+    const tIds = new Set(kb.ontology.concepts.map((c) => c.id));
+    for (const c of kb.ontology.concepts) {
+      for (const p of c.parents ?? []) {
+        if (!tIds.has(p)) violations.push(`ontology 概念 ${c.id} 上位 ${p} 不在 committed 中`);
+      }
+      for (const d of c.disjointWith ?? []) {
+        if (!tIds.has(d)) violations.push(`ontology 概念 ${c.id} 不相交对象 ${d} 不在 committed 中`);
+      }
+    }
+    for (const s of kb.ontology.staging) {
+      for (const p of s.parents ?? []) {
+        if (!tIds.has(p)) violations.push(`ontology staging ${s.id} 上位 ${p} 须为 committed 概念`);
+      }
+    }
+    for (const [tid, ids] of Object.entries(kb.ontology.conceptMap)) {
+      if (!tIds.has(tid)) violations.push(`ontology conceptMap 键 ${tid} 不在 committed 中`);
+      for (const id of ids) {
+        if (!conceptIds.has(id)) violations.push(`ontology conceptMap[${tid}] 引用不存在的 kb 概念：${id}`);
+      }
+    }
+    if (kb.ontology.closure) {
+      for (const [id, ups] of Object.entries(kb.ontology.closure.ancestors)) {
+        if (!tIds.has(id)) violations.push(`ontology 闭包含非 committed 概念：${id}`);
+        for (const u of ups) {
+          if (!tIds.has(u)) violations.push(`ontology 闭包祖先 ${u} 非 committed（${id}）`);
+        }
+      }
+    }
+  }
   return violations;
 }
 
@@ -174,12 +232,149 @@ function emptyKb(kbId: string, builtAt: string): BuildTeachingKnowledgeBaseOutpu
   };
 }
 
+/**
+ * R25c 本体层构建（§4.8）：
+ * 默认角色合并 → human 直供（propose+confirm）→ 提议入 staging → 图谱种子（确定性）
+ * → confirm/reject 队列操作 → 闭包（axiomHash 未变承袭，变则重算；超护栏降级空转）
+ * → conceptMap（committed ↔ kb 概念归一化匹配）。返回 undefined=本体层不启用。
+ */
+function buildOntologySection(args: {
+  base: KbOntology | undefined;
+  tbox: KbTboxBuildInput | undefined;
+  graph: CourseKnowledgeGraph;
+  kbConcepts: KbConcept[];
+  now: string;
+  notes: string[];
+}): KbOntology | undefined {
+  const { base, tbox, graph, kbConcepts, now, notes } = args;
+  if (!tbox && !base) return undefined;
+  let onto: KbOntology = base
+    ? { ...base }
+    : {
+        schemaVersion: ONTOLOGY_SCHEMA_VERSION,
+        roles: [],
+        concepts: [],
+        staging: [],
+        closure: null,
+        icViolations: [],
+        conceptMap: {},
+        stats: { committed: 0, staging: 0, axioms: 0 },
+      };
+  onto = { ...onto, roles: mergeRoles(DEFAULT_TBOX_ROLES, onto.roles) };
+
+  // ① human 直供：同样走预校验+转正（ invariant 不破例）
+  for (const c of tbox?.concepts ?? []) {
+    const proposed = proposeStaging(onto, { ...c, provenance: c.provenance ?? 'human' });
+    if (!proposed.ok) {
+      notes.push(`TBox 概念 "${c.label}" 拒绝：${proposed.error}`);
+      continue;
+    }
+    onto = proposed.ontology;
+    const confirmed = confirmStaging(onto, proposed.entry.id, { committedAt: now });
+    if (confirmed.ok) onto = confirmed.ontology;
+  }
+  // ② 提议（llm/heuristic provenance 由调用方标）→ staging
+  for (const p of tbox?.proposals ?? []) {
+    const r = proposeStaging(onto, p);
+    if (!r.ok) notes.push(`TBox 提案 "${p.label}" 拒绝：${r.error}`);
+    else onto = r.ontology;
+  }
+  // ③ 确定性种子：图谱高频概念标签 → staging（heuristic；教师复核后组织层级）
+  if (tbox?.seedFromGraph) {
+    const n = typeof tbox.seedFromGraph === 'number' ? tbox.seedFromGraph : 50;
+    const freq = graph.entities
+      .filter((e) => e.kind === 'concept')
+      .map((e) => ({ e, score: (e.source?.sectionOrder?.length ?? 0) + (e.source?.paragraphIndexes?.length ?? 0) }))
+      .sort((a, b) => b.score - a.score || a.e.id.localeCompare(b.e.id))
+      .slice(0, Math.max(1, n));
+    let seeded = 0;
+    for (const { e } of freq) {
+      const r = proposeStaging(onto, { label: e.label, provenance: 'heuristic' });
+      if (r.ok) {
+        onto = r.ontology;
+        seeded++;
+      }
+    }
+    if (seeded > 0) notes.push(`TBox 种子提议 ${seeded} 个（图谱高频概念→staging，heuristic，待复核）`);
+  }
+  // ④ 队列操作
+  for (const id of tbox?.confirmStaging ?? []) {
+    const r = confirmStaging(onto, id, { committedAt: now });
+    if (!r.ok) notes.push(`TBox 确认失败 ${id}：${r.error}`);
+    else onto = r.ontology;
+  }
+  for (const id of tbox?.rejectStaging ?? []) {
+    const r = rejectStaging(onto, id);
+    if (!r.ok) notes.push(`TBox 拒绝失败 ${id}：${r.error}`);
+    else onto = r.ontology;
+  }
+
+  // ⑤ 闭包：公理哈希未变承袭 base；变则全量重算；超护栏降级空转
+  const committed = onto.concepts;
+  if (committed.length === 0) {
+    return {
+      ...onto,
+      closure: null,
+      icViolations: [],
+      conceptMap: {},
+      stats: { committed: 0, staging: onto.staging.length, axioms: 0 },
+    };
+  }
+  const axioms = normalizeTbox(committed, onto.roles);
+  const hash = axiomHashOf(axioms);
+  let closure = onto.closure;
+  let icViolations = onto.icViolations;
+  if (!closure || closure.axiomHash !== hash) {
+    const pipeline = runTboxPipeline(committed, onto.roles);
+    if (pipeline.completion.result.factCount > TBOX_LIMITS.maxClosureFacts) {
+      notes.push(`TBox 闭包事实 ${pipeline.completion.result.factCount} 超护栏 ${TBOX_LIMITS.maxClosureFacts}，本体层降级空转（检索/建库不受影响）`);
+      return {
+        ...onto,
+        closure: null,
+        icViolations: [],
+        conceptMap: {},
+        stats: { committed: committed.length, staging: onto.staging.length, axioms: axioms.axiomIds.size },
+      };
+    }
+    closure = {
+      ancestors: pipeline.completion.result.ancestors,
+      existential: pipeline.completion.result.existential,
+      computedAt: tbox?.closureComputedAt ?? now,
+      axiomHash: hash,
+    };
+    icViolations = pipeline.violations;
+    if (icViolations.length > 0) {
+      notes.push(`TBox IC 违反 ${icViolations.length} 项（justification 已附，进复核队列）`);
+    }
+  }
+
+  // ⑥ conceptMap：committed 概念 → kb 概念（归一化标签/别名匹配；确定性排序）
+  const conceptMap: Record<string, string[]> = {};
+  for (const c of [...committed].sort((a, b) => a.id.localeCompare(b.id))) {
+    const names = new Set([c.label, ...c.aliases].map((s) => normalizeLabel(s)).filter((s) => s.length >= 2));
+    const ids = kbConcepts
+      .filter((k) => names.has(normalizeLabel(k.label)) || k.aliases.some((a) => names.has(normalizeLabel(a))))
+      .map((k) => k.id)
+      .sort();
+    if (ids.length > 0) conceptMap[c.id] = ids;
+  }
+
+  return {
+    ...onto,
+    closure,
+    icViolations,
+    conceptMap,
+    stats: { committed: committed.length, staging: onto.staging.length, axioms: axioms.axiomIds.size },
+  };
+}
+
 export function buildTeachingKnowledgeBase(
   input: BuildTeachingKnowledgeBaseInput,
 ): SkillResult<BuildTeachingKnowledgeBaseOutput> {
   const kbId = input?.options?.kbId ?? input?.kbId ?? input?.base?.kbId ??
     `kb-${stableHash((input?.materials ?? []).map((m) => m.materialId).join('|'))}`;
   const builtAt = input?.options?.builtAt ?? new Date().toISOString();
+  const notes: string[] = [];
 
   // 输入形态守卫：坏输入返回 degraded 空骨架而非抛异常（同 extract 纪律）；
   // merge 模式（带 base）允许空 materials（仅挂接/复核确认/概念扩展）
@@ -314,6 +509,17 @@ export function buildTeachingKnowledgeBase(
     .filter((c) => (links.conceptToEvidence[c.id] ?? []).length === 0)
     .map((c) => c.id)
     .sort();
+
+  // ⑤b R25c 本体层（§4.8：staging 不进公理；闭包哈希承袭；超护栏空转降级）
+  const ontology = buildOntologySection({
+    base: input.base?.ontology,
+    tbox: input.tbox,
+    graph: input.graph,
+    kbConcepts: concepts,
+    now: builtAt,
+    notes,
+  });
+
   const kb: TeachingKnowledgeBase = {
     schemaId: KB_SCHEMA_ID,
     schemaVersion: KB_SCHEMA_VERSION,
@@ -322,6 +528,7 @@ export function buildTeachingKnowledgeBase(
     concepts,
     evidence,
     links,
+    ...(ontology ? { ontology } : {}),
     indexes,
     stats: {
       materials: new Set(evidence.map((e) => e.materialId)).size,
@@ -334,7 +541,6 @@ export function buildTeachingKnowledgeBase(
 
   // ⑥ schema 驱动校验（内部一致性；违规=实现 bug，如实上报不静默）
   const violations = validateTeachingKnowledgeBase(kb);
-  const notes: string[] = [];
   if (violations.length > 0) notes.push(`KB 校验违规 ${violations.length} 条：${violations.slice(0, 3).join('；')}`);
   if (items.length > 0) {
     const linked = new Set(links.itemToConcept.filter((l) => itemIds.has(l.itemId)).map((l) => l.itemId)).size;
@@ -346,6 +552,7 @@ export function buildTeachingKnowledgeBase(
   const reviewQueue = [
     ...concepts.filter((c) => c.origin === 'inferred').map((c) => ({ kind: 'concept' as const, id: c.id, label: c.label })),
     ...links.itemToConcept.filter((l) => l.mustReview).map((l) => ({ kind: 'link' as const, id: `${l.itemId}|${l.conceptId}`, label: `${l.itemId} → ${l.conceptId}` })),
+    ...(ontology?.staging ?? []).map((s) => ({ kind: 'tbox' as const, id: s.id, label: s.label })),
   ];
   if (reviewQueue.length > 0) notes.push(`复核队列 ${reviewQueue.length} 项待人工确认（confirmReview 确认后转 human）`);
 

@@ -100,6 +100,79 @@ export interface KbStats {
   coverageGaps: string[];
 }
 
+// ---------- TBox 本体层（G6/§4.8；可选段，缺省=空转降级） ----------
+
+export type TboxConceptStatus = 'committed' | 'staging';
+export type TboxProvenance = 'heuristic' | 'llm' | 'human';
+
+/** TBox 规范概念（committed 才参与闭包公理；staging 永不进推理面） */
+export interface TboxConcept {
+  id: string;
+  label: string;
+  /** 别名/同义词：检索扩展 + planner 粒度对齐 */
+  aliases: string[];
+  /** 显式上位（A ⊑ P 公理） */
+  parents: string[];
+  /** 不相交声明（A ⊓ D ⊑ ⊥；EL⊥ 片段） */
+  disjointWith?: string[];
+  /** 存在限制（A ⊑ ∃r.F——图谱 part-of 类关系的 TBox 化） */
+  existential?: Array<{ role: string; filler: string }>;
+  status: TboxConceptStatus;
+  provenance: TboxProvenance;
+  committedAt?: string;
+}
+
+/** 角色声明：transitive 自动补链 r∘r⊑r；chain=[r…]⊑s */
+export interface TboxRole {
+  name: string;
+  transitive?: boolean;
+  chain?: { sub: string[]; super: string };
+}
+
+/** staging 暂存队列项（待人工复核；非公理） */
+export interface TboxStagingEntry extends TboxConcept {
+  status: 'staging';
+  /** 确定性预校验拒绝原因（空=通过） */
+  validationError?: string;
+  /** suggest() 沙箱输出缓存（建议上位 + 冲突预警；非公理） */
+  suggestions?: { ancestors: string[]; predictedParents: string[]; conflicts: string[] };
+  reviewedAt?: string;
+}
+
+/** 构建期算好的 is-a 闭包（确定性；axiomHash 未变则不重演） */
+export interface TboxClosure {
+  /** is-a 祖先（不含自身；确定性排序） */
+  ancestors: Record<string, string[]>;
+  /** 存在限制闭包（角色填充经 CR3/CR5 扩展） */
+  existential: Record<string, Array<{ role: string; filler: string }>>;
+  computedAt: string;
+  axiomHash: string;
+}
+
+export interface TboxIcViolation {
+  id: string;
+  kind: 'disjointConflict' | 'taxonomyCycle' | 'roleCycle' | 'danglingRef' | 'duplicateLabel' | 'roleChainUnknown';
+  subject: string;
+  detail: string;
+  /** 最小冲突公理集（justificationExtractor 产出；无推导链的检查为空） */
+  justification: string[];
+}
+
+/** KB artifact 的 ontology 段（§4.1/§4.8） */
+export interface KbOntology {
+  schemaVersion: string;
+  roles: TboxRole[];
+  /** committed 概念（参与闭包公理） */
+  concepts: TboxConcept[];
+  /** 待复核队列（持久化在 artifact 内；教师确认后转正） */
+  staging: TboxStagingEntry[];
+  closure: TboxClosure | null;
+  icViolations: TboxIcViolation[];
+  /** tbox 概念 → kb 概念 id 映射（归一化标签/别名匹配，构建期算好） */
+  conceptMap: Record<string, string[]>;
+  stats: { committed: number; staging: number; axioms: number };
+}
+
 /** KB artifact（schema nangying-starmap/kb@1） */
 export interface TeachingKnowledgeBase {
   schemaId: string;
@@ -109,6 +182,8 @@ export interface TeachingKnowledgeBase {
   concepts: KbConcept[];
   evidence: KbEvidence[];
   links: KbLinks;
+  /** TBox 本体层（§4.8；可选段——未提供 tbox 输入且无 base 时不出现，向后兼容） */
+  ontology?: KbOntology;
   indexes: KbIndexes;
   stats: KbStats;
 }
